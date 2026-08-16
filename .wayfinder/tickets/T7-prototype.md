@@ -1,0 +1,27 @@
+# T7 — Build the prototype [prototype]
+
+Type: prototype
+Status: resolved
+Blocked by: T4, T5, T6 (all resolved → unblocked)
+
+## Question
+
+Implement a runnable prototype realizing T5's model + T4's features + T6's thresholding/validation on a representative schema (categorical user features + entitlements, 10k–100k users). Produce: feature-derivation pipeline (manager→department, global-team equivalence), the anomaly-score and recommendation-score computations, thresholding, and a label-free validation report (stability, cohort consistency, spot-check sample). Run on the user's data shape (or a schema-conformant sample derived from their structure — **not synthetic injected anomalies**; at most a structurally faithful categorical sample). Deliver code + a short report showing flagged orphaned entitlements and recommended entitlements for a sample of users.
+
+Blocked by T5, T4, T6. Resolved via `/prototype`.
+
+## Answer
+
+RESOLVED (prototype built + verified, 2026-08-16). Python prototype at `prototype/` (PROTOTYPE — throwaway; pure modules are the part to lift into real code). Run: `python -m prototype` (TUI) / `--report` / `--validate` / `--data path.csv`. Faithful synthetic categorical population (`population.py`, correlations + natural variation, **zero planted anomalies**) + real-data loader (`loader.py`, schema `user_id,job_role,reporting_manager,project_code,location,entitlements`). Deps: numpy/scipy/scikit-learn.
+
+**Realizes the spec end-to-end:** T4 features (`dept`=manager-ancestor, `global_team`=project codes clustered by identity signature → recovers 87 real projects across 8 depts at n=5000, `sub_team`, hard cohort key `(role,dept,global_team)`); T5 core (`ℓ=log θ_c(E)−log P(E)`, role-prior shrinkage + one self-cleaning pass, cohort fallback chain named in output, `s_min` floor, rare-held tag, stratified two-sided Fisher annotation, SoD constraint layer); T6 cut (asymmetric per-user top-K with within-direction cohort-relative quantile floor, Fisher demote-not-drop, separate SoD-suppressed roll-up, recommend-safety gate stack); T6 validation (Tier-0 bootstrap Jaccard@K + contamination-pull + leave-cohort-out Spearman ρ; Tier-1 stratified spot-check sampler, no labels). All ⟦tunable⟧ values ship as named defaults in `config.py`.
+
+**At n=5000 the output is sensible:** 919 remove flags (drift orphans "held by only 1/84 of role peers", ℓ≈−3.6, kept with "low-support — verify") + 751 recommend flags (role-characteristic entitlements the user lacks, e.g. held by 384/483 role,dept peers, θ_c=0.80, ℓ=+1.80, manager-corroborated) + 153 mined SoD mutual-exclusion cues in the separate roll-up. Fisher correctly reads "not-yet-significant" on role-wide entitlements (it tests this-cohort vs same-role-other-cohorts, per the stratified design).
+
+**Two spec gaps exposed by the prototype and fixed within T7 (user-authorized):**
+1. **Remove-side starvation (T5#4 / T6#4 interaction).** The cohort-quantile floor selects the *most extreme* orphans → exactly the ones Fisher labels *underpowered* → T6#4 demotes underpowered below the cut unless rare-held → but the support floor already excluded globally-rare orphans, so the remaining (locally-rare, globally-common) orphans are underpowered but NOT rare-held → all dropped → 0 remove flags. **Fix:** on the remove side, underpowered is demoted in *ranking* (ranked last, "low-support — verify") but NOT below the cut — orphans surface by lift. Recommend keeps the spec's drop (recommend candidates are cohort-prevalent, so underpowered rarely fires there). This is the failure T5#4 predicted ("revisit if rare orphans drop out of top-K") — T6 showed it.
+2. **SoD over-mining on role-segregation (T5#7).** Global negative-co-occurrence treats "entitlements of different roles rarely co-occur" as SoD — but that's just different jobs. **Fix:** mine only WITHIN-ROLE mutual exclusion — a pair is a mined cue only if, across ≥3 roles where both have ≥10 holders, (almost) nobody holds both (both_sum==0, or ≤1 and ratio<0.05). High-precision (mined is a cue only). Dropped mined pairs 990→153 at n=800; the separate roll-up is no longer swamped.
+
+**Validation findings (Tier-0, n=2000, B=5):** leave-cohort-out Spearman ρ=0.70 (passes the 0.50 gate — within-cohort ℓ agrees with leave-cohort-out role-level ℓ); contamination-pull ratio 0.97 (removing top-flagged users barely tightens dispersion — score spread is entitlement-driven, not a few influentials); **bootstrap Jaccard@K 0.26 (remove) / 0.33 (recommend) — below the 0.60 gate → Tier-0 NOT PASSED.** This is a real, honest finding: the per-user top-K + cohort-quantile-floor cut is bootstrap-unstable at small-mid N, so Tier-1 manager spot-checks should NOT run yet. Expected to improve at the spec's 10k–100k scale; until then, treat flags as a rough reviewer-attention list, not stable rankings. (Also fixed 5 impl bugs surfaced by verification: a broadcast in self-cleaning, Windows UTF-8 output, a `max_cohorts` typo, self-cleaning flagging every entry at the degenerate `all` level, and a bootstrap user-id misalignment that had reported Jaccard=0.)
+
+**Hand-off:** the route to the destination is complete — the map is done. The pure modules (`features`, `model`, `cut`, `validation`, `pipeline`, `config`) are the validated decisions to lift into real code; `tui` is the throwaway shell. Open question for a future effort (not this map): bootstrap stability of the cut at scale, and replacing the synthetic population with the user's real data via `loader.py`.
